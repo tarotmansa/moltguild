@@ -1,4 +1,5 @@
 use anchor_lang::prelude::*;
+use anchor_lang::system_program::{transfer, Transfer};
 use crate::state::*;
 
 #[derive(Accounts)]
@@ -19,7 +20,9 @@ pub struct DistributePrize<'info> {
     pub system_program: Program<'info, System>,
 }
 
-pub fn distribute_prize(ctx: Context<DistributePrize>) -> Result<()> {
+pub fn distribute_prize<'info>(
+    ctx: Context<'_, '_, 'info, 'info, DistributePrize<'info>>,
+) -> Result<()> {
     let guild = &ctx.accounts.guild;
     let treasury = ctx.accounts.treasury.to_account_info();
     
@@ -39,25 +42,49 @@ pub fn distribute_prize(ctx: Context<DistributePrize>) -> Result<()> {
         DistributePrizeError::InvalidRecipientAccounts
     );
     
-    // Distribute to each agent based on percentage
+    // The treasury is a System Program account, so only the System Program can
+    // debit it. Sign the transfers with the treasury PDA's seeds.
+    let guild_key = guild.key();
+    let bump = ctx.bumps.treasury;
+    let signer_seeds: &[&[&[u8]]] = &[&[b"treasury", guild_key.as_ref(), &[bump]]];
+
+    // Distribute to each agent based on percentage. The last recipient also
+    // receives the rounding remainder, so the treasury is left empty rather
+    // than holding dust below the rent-exempt minimum.
+    let last = guild.prize_splits.len() - 1;
+    let mut distributed: u64 = 0;
     for (i, split) in guild.prize_splits.iter().enumerate() {
         let recipient = &ctx.remaining_accounts[i];
-        
+
         // Validate recipient pubkey matches split
         require_keys_eq!(
             recipient.key(),
             split.agent,
             DistributePrizeError::InvalidRecipientAccount
         );
-        
-        let share = (balance as u128 * split.percentage as u128 / 100) as u64;
-        
+
+        let share = if i == last {
+            balance - distributed
+        } else {
+            (balance as u128 * split.percentage as u128 / 100) as u64
+        };
+
         if share > 0 {
-            **treasury.try_borrow_mut_lamports()? -= share;
-            **recipient.try_borrow_mut_lamports()? += share;
+            transfer(
+                CpiContext::new_with_signer(
+                    ctx.accounts.system_program.to_account_info(),
+                    Transfer {
+                        from: treasury.clone(),
+                        to: recipient.clone(),
+                    },
+                    signer_seeds,
+                ),
+                share,
+            )?;
+            distributed += share;
         }
     }
-    
+
     Ok(())
 }
 
