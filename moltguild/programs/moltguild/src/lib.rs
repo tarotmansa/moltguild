@@ -89,7 +89,9 @@ pub mod moltguild {
         instructions::update_prize_splits(ctx, prize_splits)
     }
 
-    pub fn distribute_prize(ctx: Context<DistributePrize>) -> Result<()> {
+    pub fn distribute_prize<'info>(
+        ctx: Context<'_, '_, 'info, 'info, DistributePrize<'info>>,
+    ) -> Result<()> {
         instructions::distribute_prize(ctx)
     }
 }
